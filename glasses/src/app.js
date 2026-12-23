@@ -38,6 +38,16 @@ let msgTimer = null;
 let dlgTimer = null;
 
 const SESSION_KEY = 'tg_session';
+const LAST_CHAT_KEY = 'tg_last_chat';
+const POLL_WAIT_MS = 1000;   // fast poll while the assistant is replying
+const POLL_IDLE_MS = 12000;  // slow poll when chat is quiet
+const WAIT_TIMEOUT_MS = 90000;
+
+let waitingForReply = false;
+let replyBaselineId = 0;
+let waitingSince = 0;
+let lastMessageId = 0;
+let checkPendingOnOpen = false;
 
 // ---------------------------------------------------------------------------
 // Engine loading (lazy: the MTProto bundle is big, keep first paint tiny)
@@ -97,12 +107,23 @@ function showLogin() {
   el.login.classList.remove('hidden');
 }
 
-function showApp() {
+async function showApp() {
   el.login.classList.add('hidden');
   el.loading.classList.add('hidden');
   el.app.classList.remove('hidden');
-  loadDialogs();
+  await loadDialogs();
+  if (!activeChatId && dialogs.length) openChat(pickInitialChat());
+  clearInterval(dlgTimer);
   dlgTimer = setInterval(loadDialogs, 15000);
+}
+
+// Prefer last opened chat, then a chat named like a bot/assistant, then first chat.
+function pickInitialChat() {
+  const saved = localStorage.getItem(LAST_CHAT_KEY);
+  let idx = dialogs.findIndex((d) => d.id === saved);
+  if (idx < 0) idx = dialogs.findIndex((d) => /assistant|bot|\bai\b/i.test(d.name));
+  if (idx < 0) idx = 0;
+  return idx;
 }
 
 async function boot() {
@@ -119,11 +140,20 @@ async function boot() {
   }
 }
 
+// Telegram wants international format: digits only with a leading "+".
+// Glasses input often drops "+" or inserts spaces/dashes, so fix it here.
+function normalizePhone(raw) {
+  let digits = String(raw || '').replace(/\D/g, '');
+  if (digits.startsWith('00')) digits = digits.slice(2);
+  return digits ? '+' + digits : '';
+}
+
 el.btnCode.addEventListener('click', async () => {
   setLoginError('');
   try {
-    currentPhone = el.phone.value.trim();
+    currentPhone = normalizePhone(el.phone.value);
     if (!currentPhone) throw new Error('Enter your phone number');
+    el.phone.value = currentPhone;
     el.status.textContent = 'Requesting code from Telegram…';
     const c = await getClient();
     const r = await c.sendCode({ apiId: CONFIG.API_ID, apiHash: CONFIG.API_HASH }, currentPhone);
@@ -287,15 +317,43 @@ async function openChat(index) {
   if (!dialogs[index]) return;
   activeIndex = index;
   activeChatId = dialogs[index].id;
+  localStorage.setItem(LAST_CHAT_KEY, activeChatId);
   el.chatTitle.textContent = dialogs[index].name;
   renderContacts();
+  setRegion('chat');
+  waitingForReply = false;
+  lastMessagesHtml = null;
+  checkPendingOnOpen = true;
   await loadMessages();
-  clearInterval(msgTimer);
-  msgTimer = setInterval(loadMessages, 3000);
+}
+
+let lastMessagesHtml = null;
+
+function isNearBottom() {
+  return el.messages.scrollHeight - el.messages.scrollTop - el.messages.clientHeight < 140;
+}
+
+function updateThinking() {
+  const existing = document.getElementById('thinking');
+  if (!waitingForReply) {
+    if (existing) existing.remove();
+    return;
+  }
+  if (existing) return;
+  const nearBottom = isNearBottom();
+  const t = document.createElement('div');
+  t.id = 'thinking';
+  t.className = 'msg in thinking';
+  t.innerHTML = `
+    <div class="thinking-dots"><span></span><span></span><span></span></div>
+    <div class="time">thinking…</div>`;
+  el.messages.appendChild(t);
+  if (nearBottom) el.messages.scrollTop = el.messages.scrollHeight;
 }
 
 function renderMessages(list) {
-  if (!list.length) {
+  if (!list.length && !waitingForReply) {
+    lastMessagesHtml = null;
     el.messages.innerHTML = `
       <div class="chat-empty">
         <div class="ring">
@@ -305,6 +363,7 @@ function renderMessages(list) {
         </div>
         <p>No messages here yet.<br>Send one below to start the chat.</p>
       </div>`;
+    updateThinking();
     return;
   }
 
@@ -333,10 +392,28 @@ function renderMessages(list) {
   });
 
   const html = parts.join('');
-  const nearBottom =
-    el.messages.scrollHeight - el.messages.scrollTop - el.messages.clientHeight < 120;
-  el.messages.innerHTML = html;
-  if (nearBottom) el.messages.scrollTop = el.messages.scrollHeight;
+  // Only touch the DOM when messages changed, so reading position is kept.
+  if (html !== lastMessagesHtml) {
+    const nearBottom = isNearBottom();
+    el.messages.innerHTML = html;
+    lastMessagesHtml = html;
+    if (nearBottom) el.messages.scrollTop = el.messages.scrollHeight;
+  }
+  updateThinking();
+}
+
+function scheduleMsgPoll(delay) {
+  clearTimeout(msgTimer);
+  if (!activeChatId) return;
+  msgTimer = setTimeout(() => loadMessages(), delay);
+}
+
+function startWaiting(baselineId) {
+  waitingForReply = true;
+  replyBaselineId = baselineId || lastMessageId || 0;
+  waitingSince = Date.now();
+  updateThinking();
+  scheduleMsgPoll(POLL_WAIT_MS);
 }
 
 async function loadMessages() {
@@ -362,8 +439,28 @@ async function loadMessages() {
         date: (m.date || 0) * 1000,
       });
     }
-    renderMessages(list.reverse());
+    list.reverse();
+    lastMessageId = list.length ? Number(list[list.length - 1].id) : 0;
+
+    // On chat open: if the last message is ours and recent, the reply is still coming.
+    if (checkPendingOnOpen) {
+      checkPendingOnOpen = false;
+      const last = list[list.length - 1];
+      if (last && last.out && Date.now() - last.date < WAIT_TIMEOUT_MS) {
+        startWaiting(Number(last.id));
+      }
+    }
+
+    if (waitingForReply) {
+      const gotReply = list.some((m) => !m.out && Number(m.id) > replyBaselineId);
+      if (gotReply || Date.now() - waitingSince > WAIT_TIMEOUT_MS) {
+        waitingForReply = false;
+      }
+    }
+
+    renderMessages(list);
   } catch (e) { /* transient */ }
+  scheduleMsgPoll(waitingForReply ? POLL_WAIT_MS : POLL_IDLE_MS);
 }
 
 el.composer.addEventListener('submit', async (e) => {
@@ -372,28 +469,52 @@ el.composer.addEventListener('submit', async (e) => {
   if (!text || !activeChatId) return;
   try {
     const c = await getClient();
-    await c.sendMessage(activeChatId, { message: text });
+    const sent = await c.sendMessage(activeChatId, { message: text });
     el.msgInput.value = '';
+    startWaiting(sent && sent.id ? Number(sent.id) : 0);
+    el.msgInput.blur();
+    setRegion('chat');
     await loadMessages();
   } catch (err) {
-    el.chatTitle.textContent = err.message;
+    el.chatTitle.textContent = 'Send failed: ' + (err.errorMessage || err.message);
   }
 });
 
 // ---------------------------------------------------------------------------
 // D-pad navigation
-// Regions: contacts -> chat -> composer. Left/Right switch regions,
-// Up/Down move within a region, Enter (pinch) activates.
+// Spatial layout: contacts left, chat above, composer (message bar) below.
+// - Message bar: swipe Up -> chat, swipe Left -> contacts, swipe Right -> send.
+// - Chat: swipe Down at bottom -> message bar, swipe Left -> contacts.
+// - Contacts: swipe Down past last contact -> message bar, Right -> back.
+// Enter (pinch) on the text field must reach it natively: that opens the
+// glasses system composer. Programmatic focus() alone does not open it.
 // ---------------------------------------------------------------------------
 
-const dp = { region: 'contacts' };
+const dp = { region: 'chat' };
+let contactsReturn = 'chat'; // region to return to when contacts close
 
+// Full-screen chat by default. Contact rail opens only when this region is active.
 function setRegion(region) {
   dp.region = region;
+  if (region !== 'composer' &&
+      (document.activeElement === el.msgInput || document.activeElement === el.btnSend)) {
+    document.activeElement.blur();
+  }
+  el.app.classList.toggle('show-contacts', region === 'contacts');
   el.contactList.classList.toggle('dp-focus', region === 'contacts');
   el.messages.classList.toggle('dp-focus', region === 'chat');
   el.composer.classList.toggle('dp-focus', region === 'composer');
   if (region === 'chat') el.messages.focus();
+}
+
+// Move real DOM focus to the text field, so the next pinch activates it.
+function enterComposer() {
+  setRegion('composer');
+  el.msgInput.focus();
+}
+
+function leaveComposer() {
+  setRegion('chat');
 }
 
 function highlightContact(i) {
@@ -403,41 +524,105 @@ function highlightContact(i) {
   if (sel) sel.scrollIntoView({ block: 'nearest' });
 }
 
-const REGIONS = ['contacts', 'chat', 'composer'];
-
 document.addEventListener('keydown', (e) => {
-  if (!el.app.classList.contains('hidden')) {
-    if (document.activeElement === el.msgInput) {
-      // typing on the glasses input: let arrows behave natively, Esc exits
-      if (e.key === 'Escape') { el.msgInput.blur(); setRegion('composer'); }
-      return;
-    }
+  if (el.app.classList.contains('hidden')) return;
+  const active = document.activeElement;
+  const onInput = active === el.msgInput;
+  const onSend = active === el.btnSend;
 
-    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+  // Send button: Enter/Space uses native button activation -> form submit.
+  if (onSend) {
+    if (e.key === 'ArrowLeft') {
       e.preventDefault();
-      const dir = e.key === 'ArrowRight' ? 1 : -1;
-      const i = REGIONS.indexOf(dp.region);
-      setRegion(REGIONS[(i + dir + REGIONS.length) % REGIONS.length]);
-    } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+      el.msgInput.focus();
+    } else if (e.key === 'ArrowUp' || e.key === 'Escape') {
       e.preventDefault();
-      const dir = e.key === 'ArrowDown' ? 1 : -1;
-      if (dp.region === 'contacts') {
-        if (activeIndex === -1 && dialogs.length) activeIndex = 0;
-        highlightContact((activeIndex === -1 ? 0 : activeIndex) + dir);
-      } else if (dp.region === 'chat') {
-        el.messages.scrollTop += dir * 120;
+      leaveComposer();
+    } else if (e.key === 'ArrowDown' || e.key === 'ArrowRight') {
+      e.preventDefault();
+    }
+    return;
+  }
+
+  // Focused text field: let Enter (pinch) reach the field so the system
+  // composer opens, or the form submits when text is ready.
+  if (onInput && e.key === 'Enter') return;
+
+  if (e.key === 'Escape') {
+    if (onInput) { e.preventDefault(); leaveComposer(); return; }
+    if (dp.region === 'contacts') { e.preventDefault(); setRegion(contactsReturn); }
+    return;
+  }
+
+  if (e.key === 'ArrowLeft') {
+    if (dp.region === 'composer') {
+      e.preventDefault();
+      contactsReturn = 'composer';
+      setRegion('contacts');
+    } else if (dp.region === 'chat') {
+      e.preventDefault();
+      contactsReturn = 'chat';
+      setRegion('contacts');
+    }
+  } else if (e.key === 'ArrowRight') {
+    if (dp.region === 'contacts') {
+      e.preventDefault();
+      setRegion(contactsReturn);
+    } else if (dp.region === 'composer') {
+      e.preventDefault();
+      if (onInput) el.btnSend.focus();
+    }
+  } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+    e.preventDefault();
+    const dir = e.key === 'ArrowDown' ? 1 : -1;
+    if (dp.region === 'contacts') {
+      if (dir === 1) {
+        if (activeIndex === -1 && dialogs.length) {
+          highlightContact(0);
+        } else if (dialogs.length && activeIndex < dialogs.length - 1) {
+          highlightContact(activeIndex + 1);
+        } else {
+          // Swipe down past the last contact -> message bar.
+          enterComposer();
+        }
+      } else if (activeIndex > 0) {
+        highlightContact(activeIndex - 1);
       }
-    } else if (e.key === 'Enter' && dp.region === 'contacts') {
+    } else if (dp.region === 'chat') {
+      if (dir === 1) {
+        const atBottom =
+          el.messages.scrollTop + el.messages.clientHeight >= el.messages.scrollHeight - 4;
+        if (atBottom) enterComposer();
+        else el.messages.scrollTop += 120;
+      } else {
+        el.messages.scrollTop -= 120;
+      }
+    } else if (dp.region === 'composer') {
+      // Swipe up from the message bar -> chat.
+      if (dir === -1) leaveComposer();
+    }
+  } else if (e.key === 'Enter') {
+    if (dp.region === 'contacts') {
       e.preventDefault();
       if (activeIndex >= 0) openChat(activeIndex);
+    } else if (dp.region === 'composer' && !onInput && !onSend) {
+      e.preventDefault();
+      el.msgInput.focus();
     }
+  }
+});
+
+// Tapping the composer area also focuses the input.
+el.composer.addEventListener('click', (e) => {
+  if (e.target !== el.btnSend && document.activeElement !== el.msgInput) {
+    el.msgInput.focus();
   }
 });
 
 // ---------------------------------------------------------------------------
 
 function stopTimers() {
-  clearInterval(msgTimer);
+  clearTimeout(msgTimer);
   clearInterval(dlgTimer);
 }
 
