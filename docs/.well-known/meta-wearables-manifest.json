@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "name": "TG Viewer",
+  "description": "Telegram assistant viewer for Meta Ray-Ban Display.",
+  "appearance": {
+    "theme_color": "#F5F0FF",
+    "icon": {
+      "src": "app-icon.svg",
+      "type": "monochrome"
+    },
+    "icon_background": {
+      "colors": ["#7461F5", "#5A44D6", "#3B259E", "#1B104F"],
+      "stops": [0.0, 0.33, 0.66, 1.0],
+      "inner_glow_color": "#C7B5FF"
+    }
+  }
+}

@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- Monochrome mask artwork for Meta Ray-Ban Display app icon.
+       Transparency defines the mask. Bubble with a cut-out paper plane. -->
+  <path fill="#000000" fill-rule="evenodd" d="M32 8C46.4 8 58 17.4 58 29C58 40.6 46.4 50 32 50C28.8 50 25.7 49.5 22.8 48.6L12 54L15 43.8C9.6 40 6 34.8 6 29C6 17.4 17.6 8 32 8ZM44 18L16 31L27 33.5L31 42L35 35.5L42 38L44 18Z"/>
+</svg>

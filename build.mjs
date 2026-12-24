@@ -73,6 +73,19 @@ copyFileSync(join(root, 'glasses', 'index.html'), join(out, 'index.html'));
 copyFileSync(join(root, 'glasses', 'app.css'), join(out, 'app.css'));
 copyFileSync(join(root, 'glasses', 'favicon.svg'), join(out, 'favicon.svg'));
 
+// Meta Wearables app manifest + icon for the glasses app list.
+// .nojekyll is required so GitHub Pages serves the .well-known directory.
+mkdirSync(join(out, '.well-known'), { recursive: true });
+copyFileSync(
+  join(root, 'glasses', '.well-known', 'meta-wearables-manifest.json'),
+  join(out, '.well-known', 'meta-wearables-manifest.json')
+);
+copyFileSync(
+  join(root, 'glasses', '.well-known', 'app-icon.svg'),
+  join(out, '.well-known', 'app-icon.svg')
+);
+writeFileSync(join(out, '.nojekyll'), '');
+
 // 4. runtime config (API credentials — required for any MTProto client)
 writeFileSync(
   join(out, 'config.js'),
