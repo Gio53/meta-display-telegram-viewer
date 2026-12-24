@@ -326,8 +326,22 @@ main {
   justify-content: center;
   flex-shrink: 0;
   box-shadow: none;
+  transition: transform 120ms ease, background 120ms ease;
 }
-#btn-send svg { width: 20px; height: 20px; }
+#btn-send svg { width: 20px; height: 20px; fill: currentColor; }
+
+/* Send button focused: invert to white, dark icon, double ring, slight grow.
+   Additive display shows this clearly as the active target. */
+#btn-send:focus,
+#composer.dp-focus #btn-send:focus {
+  background: #ffffff;
+  color: #3a2f9e;
+  box-shadow: 0 0 0 3px #0b0b10, 0 0 0 6px #ffffff;
+  transform: scale(1.08);
+}
+#btn-send:focus svg { width: 22px; height: 22px; }
+#btn-send:active { transform: scale(0.96); }
+#composer:has(#btn-send:focus) input { border-color: #3a3a46; }
 
 /* ---------- D-pad focus ---------- */
 :focus { outline: none; }
@@ -347,9 +361,6 @@ main {
 }
 #composer.dp-focus #btn-send {
   box-shadow: 0 0 0 2px rgba(135, 116, 225, 0.55);
-}
-#btn-send:focus {
-  box-shadow: 0 0 0 3px #ffffff;
 }
 
 @media (max-width: 480px) {
